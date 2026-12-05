@@ -12,11 +12,16 @@ on:
 
 jobs:
   download:
+    # فقط وقتی دستی اجرا شود، یا کامنتِ حاوی /download از طرف مالک/عضو/همکار ریپو باشد
     if: |
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/download'))
+      (github.event_name == 'issue_comment' &&
+       contains(github.event.comment.body, '/download') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
+      contents: read
       issues: write
 
     steps:
@@ -24,12 +29,16 @@ jobs:
 
       - name: استخراج پلتفرم و شناسه
         id: parse
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_URL: ${{ github.event.inputs.url_or_shortcode }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           set -e
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_INPUT='${{ github.event.inputs.url_or_shortcode }}'
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_INPUT="$INPUT_URL"
           else
-            RAW_INPUT='${{ github.event.comment.body }}'
+            RAW_INPUT="$COMMENT_BODY"
           fi
 
           RAW_INPUT=$(echo "$RAW_INPUT" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -41,7 +50,7 @@ jobs:
 
           if echo "$RAW_INPUT" | grep -qiE 'tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com'; then
             PLATFORM="tiktok"
-            FULL_URL=$(echo "$RAW_INPUT" | grep -oE 'https?://[^[:space:]"'\''<>]+' | grep -i tiktok | head -1)
+            FULL_URL=$(echo "$RAW_INPUT" | grep -oE 'https?://[^[:space:]"'\''<>]+' | grep -i tiktok | head -1 || true)
             if [ -z "$FULL_URL" ] && echo "$RAW_INPUT" | grep -qE '^https?://'; then
               FULL_URL="$RAW_INPUT"
             fi
@@ -64,21 +73,21 @@ jobs:
 
           elif echo "$RAW_INPUT" | grep -qiE 'instagram\.com'; then
             PLATFORM="instagram"
-            FULL_URL=$(echo "$RAW_INPUT" | grep -oE 'https?://[^[:space:]"'\''<>]+' | grep -i instagram | head -1)
+            FULL_URL=$(echo "$RAW_INPUT" | grep -oE 'https?://[^[:space:]"'\''<>]+' | grep -i instagram | head -1 || true)
             if [ -z "$FULL_URL" ] && echo "$RAW_INPUT" | grep -qE '^https?://'; then
               FULL_URL="$RAW_INPUT"
             fi
             FULL_URL=$(echo "$FULL_URL" | sed -E 's#[?&].*$##')
             FULL_URL=$(echo "$FULL_URL" | sed -E 's#/+$##')
             FULL_URL="${FULL_URL}/"
-            ID=$(echo "$FULL_URL" | grep -oE '/(p|reel|tv|share)/[A-Za-z0-9_-]+' | head -1 | awk -F'/' '{print $NF}')
+            ID=$(echo "$FULL_URL" | grep -oE '/(p|reel|tv|share)/[A-Za-z0-9_-]+' | head -1 | awk -F'/' '{print $NF}' || true)
             if [ -z "$ID" ]; then
-              ID=$(echo "$RAW_INPUT" | grep -oE '/download[[:space:]]+([A-Za-z0-9_-]+)' | awk '{print $2}')
+              ID=$(echo "$RAW_INPUT" | grep -oE '/download[[:space:]]+([A-Za-z0-9_-]+)' | awk '{print $2}' || true)
             fi
 
           else
             PLATFORM="instagram"
-            ID=$(echo "$RAW_INPUT" | grep -oE '/download[[:space:]]+([A-Za-z0-9_-]+)' | awk '{print $2}')
+            ID=$(echo "$RAW_INPUT" | grep -oE '/download[[:space:]]+([A-Za-z0-9_-]+)' | awk '{print $2}' || true)
             if [ -z "$ID" ]; then
               ID=$(echo "$RAW_INPUT" | grep -oE '[A-Za-z0-9_-]{5,}' | grep -viE '^(true|false|null|undefined|download|https?)$' | head -1 || true)
             fi
@@ -97,14 +106,16 @@ jobs:
             exit 1
           fi
 
-          echo "platform=$PLATFORM" >> $GITHUB_OUTPUT
-          echo "id=$ID" >> $GITHUB_OUTPUT
-          echo "full_url=$FULL_URL" >> $GITHUB_OUTPUT
+          echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "full_url=$FULL_URL" >> "$GITHUB_OUTPUT"
           echo "✅ پلتفرم: $PLATFORM | شناسه: $ID"
           echo "✅ URL: $FULL_URL"
 
       - name: 🔐 رمزگشایی کوکی اینستاگرام
         if: steps.parse.outputs.platform == 'instagram'
+        env:
+          COOKIE_KEY: ${{ secrets.COOKIE_DECRYPT_KEY }}
         run: |
           set +e
           CANDIDATES=(
@@ -119,7 +130,7 @@ jobs:
           FOUND=""
           for f in "${CANDIDATES[@]}"; do
             if [ -f "$f" ]; then
-              gpg --batch --yes --passphrase "${{ secrets.COOKIE_DECRYPT_KEY }}" --decrypt "$f" > cookies.txt 2>/tmp/gpg_err
+              gpg --batch --yes --pinentry-mode loopback --passphrase "$COOKIE_KEY" --decrypt "$f" > cookies.txt 2>/tmp/gpg_err
               if [ -s cookies.txt ] && grep -qiE 'instagram|sessionid|csrftoken|ds_user' cookies.txt; then
                 FOUND="$f"
                 echo "✅ کوکی از $f"
@@ -129,18 +140,28 @@ jobs:
             fi
           done
           if [ -n "$FOUND" ] && [ -s cookies.txt ]; then
-            echo "INSTAGRAM_COOKIES_PATH=$(pwd)/cookies.txt" >> $GITHUB_ENV
-            echo "HAS_COOKIES=true" >> $GITHUB_ENV
+            echo "INSTAGRAM_COOKIES_PATH=$(pwd)/cookies.txt" >> "$GITHUB_ENV"
+            echo "HAS_COOKIES=true" >> "$GITHUB_ENV"
           else
-            echo "HAS_COOKIES=false" >> $GITHUB_ENV
+            echo "HAS_COOKIES=false" >> "$GITHUB_ENV"
           fi
           set -e
+
+      - name: نصب پایتون
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: نصب ابزارها
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg python3-pip jq
-          pip3 install --upgrade "yt-dlp[default,curl-cffi]" gallery-dl instaloader
+          sudo apt-get install -y -qq ffmpeg jq
+          python -m pip install --upgrade pip
+          pip install --upgrade "yt-dlp[default,curl-cffi]" gallery-dl instaloader
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSL https://rclone.org/install.sh | sudo bash
+          fi
+          rclone version | head -1
 
       - name: دانلود محتوا
         id: download
@@ -167,6 +188,8 @@ jobs:
           flatten_media() {
             find "$DOWNLOAD_DIR" -type f \( -name '*.mp4' -o -name '*.webm' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' -o -name '*.webp' \) -exec mv -n {} "$DOWNLOAD_DIR"/ \; 2>/dev/null || true
           }
+
+          FILE_COUNT=0
 
           if [ "$PLATFORM" = "instagram" ]; then
             echo "▶️ [IG] تلاش ۱: yt-dlp بدون کوکی..."
@@ -213,6 +236,7 @@ jobs:
                 FILE_COUNT=$(count_media)
               fi
               if [ "$FILE_COUNT" -eq 0 ]; then
+                echo "▶️ [IG-FALLBACK] gallery-dl بدون کوکی..."
                 set +e
                 gallery-dl --dest "$DOWNLOAD_DIR" "$FULL_URL" 2>&1 | tee /tmp/gallerydl.log
                 set -e
@@ -220,6 +244,7 @@ jobs:
                 FILE_COUNT=$(count_media)
               fi
               if [ "$FILE_COUNT" -eq 0 ]; then
+                echo "▶️ [IG-FALLBACK] instaloader..."
                 set +e
                 instaloader --dirname-pattern="$DOWNLOAD_DIR" --filename-pattern="{shortcode}" \
                   --no-captions --no-metadata-json --no-compress-json -- -"$ITEM_ID" 2>&1 | tee /tmp/instaloader.log
@@ -295,6 +320,8 @@ jobs:
           fi
 
           if [ -z "$USERNAME" ]; then USERNAME="unknown"; fi
+          # حذف اسلش از یوزرنیم تا مسیر مگا خراب نشود
+          USERNAME=$(echo "$USERNAME" | tr '/\\' '__')
 
           REAL_ID=$(grep -oE '\[TikTok\] [0-9]{15,}' /tmp/ytdlp.log 2>/dev/null | head -1 | awk '{print $2}' || true)
           if [ -n "$REAL_ID" ] && [ "$REAL_ID" != "$ITEM_ID" ]; then
@@ -306,58 +333,77 @@ jobs:
             fi
           fi
 
-          echo "username=$USERNAME" >> $GITHUB_OUTPUT
-          echo "download_dir=$DOWNLOAD_DIR" >> $GITHUB_OUTPUT
-          echo "item_id=$ITEM_ID" >> $GITHUB_OUTPUT
+          echo "username=$USERNAME" >> "$GITHUB_OUTPUT"
+          echo "download_dir=$DOWNLOAD_DIR" >> "$GITHUB_OUTPUT"
+          echo "item_id=$ITEM_ID" >> "$GITHUB_OUTPUT"
 
       - name: 📤 آپلود به Mega
+        id: upload
         if: success()
         env:
-          RCLONE_CONFIG_PASS: ${{ secrets.RCLONE_PASSPHRASE }}
+          GPG_PASS: ${{ secrets.RCLONE_PASSPHRASE }}
+          DOWNLOAD_DIR: ${{ steps.download.outputs.download_dir }}
+          USERNAME: ${{ steps.download.outputs.username }}
+          ITEM_ID: ${{ steps.download.outputs.item_id }}
+          PLATFORM: ${{ steps.parse.outputs.platform }}
         run: |
           set -e
-          DOWNLOAD_DIR="${{ steps.download.outputs.download_dir }}"
-          USERNAME="${{ steps.download.outputs.username }}"
-          ITEM_ID="${{ steps.download.outputs.item_id }}"
-          PLATFORM="${{ steps.parse.outputs.platform }}"
 
-          # رمزگشایی rclone
-          gpg --batch --yes --passphrase "$RCLONE_CONFIG_PASS" \
+          # رمزگشایی کانفیگ rclone
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASS" \
             --decrypt config/rclone_mega.conf.gpg > rclone.conf
 
-          export RCLONE_CONFIG=$(pwd)/rclone.conf
+          export RCLONE_CONFIG="$(pwd)/rclone.conf"
 
-          DEST="mega:Instagram/${USERNAME}/${ITEM_ID}"
           if [ "$PLATFORM" = "tiktok" ]; then
-            DEST="mega:TikTok/${USERNAME}/${ITEM_ID}"
+            MEGA_PATH="TikTok/${USERNAME}/${ITEM_ID}"
+          else
+            MEGA_PATH="Instagram/${USERNAME}/${ITEM_ID}"
           fi
+          DEST="mega:${MEGA_PATH}"
 
           echo "📤 آپلود به: $DEST"
           rclone copy "$DOWNLOAD_DIR" "$DEST" --progress --transfers 4 --checkers 8
 
+          echo "mega_path=$MEGA_PATH" >> "$GITHUB_OUTPUT"
           echo "✅ آپلود موفق"
+
+      - name: 🧹 پاکسازی فایل‌های حساس
+        if: always()
+        run: |
+          rm -f cookies.txt rclone.conf
 
       - name: 💬 کامنت موفقیت
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PLATFORM: ${{ steps.parse.outputs.platform }}
+          ITEM_ID: ${{ steps.download.outputs.item_id }}
+          USERNAME: ${{ steps.download.outputs.username }}
+          MEGA_PATH: ${{ steps.upload.outputs.mega_path }}
         run: |
-          PLATFORM="${{ steps.parse.outputs.platform }}"
-          ITEM_ID="${{ steps.download.outputs.item_id }}"
-          USERNAME="${{ steps.download.outputs.username }}"
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
-            gh issue comment "${{ github.event.issue.number }}" --body "✅ دانلود و آپلود موفق  
-**پلتفرم:** \`$PLATFORM\`  
-**شناسه:** \`$ITEM_ID\`  
-**یوزرنیم:** \`@$USERNAME\`  
-**مسیر مگا:** \`Instagram/$USERNAME/$ITEM_ID\`"
+          BODY=$(printf '✅ دانلود و آپلود موفق\n\n**پلتفرم:** `%s`\n\n**شناسه:** `%s`\n\n**یوزرنیم:** `@%s`\n\n**مسیر مگا:** `%s`' \
+            "$PLATFORM" "$ITEM_ID" "$USERNAME" "$MEGA_PATH")
+
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "$BODY"
+          else
+            echo "$BODY" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: 💬 کامنت خطا
         if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PLATFORM: ${{ steps.parse.outputs.platform }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
-            gh issue comment "${{ github.event.issue.number }}" --body "❌ خطا در دانلود \`${{ steps.parse.outputs.platform }}\`"
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "❌ خطا در دانلود \`${PLATFORM}\` — [لاگ اجرا]($RUN_URL)"
           fi
