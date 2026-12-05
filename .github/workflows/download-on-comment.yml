@@ -68,14 +68,10 @@ jobs:
             if [ -z "$FULL_URL" ] && echo "$RAW_INPUT" | grep -qE '^https?://'; then
               FULL_URL="$RAW_INPUT"
             fi
-            # پاک کردن پارامترهای query و اسلش اضافی
             FULL_URL=$(echo "$FULL_URL" | sed -E 's#[?&].*$##')
             FULL_URL=$(echo "$FULL_URL" | sed -E 's#/+$##')
             FULL_URL="${FULL_URL}/"
-
-            # پشتیبانی از /p/ و /reel/ و /tv/ و همچنین /share/
             ID=$(echo "$FULL_URL" | grep -oE '/(p|reel|tv|share)/[A-Za-z0-9_-]+' | head -1 | awk -F'/' '{print $NF}')
-            
             if [ -z "$ID" ]; then
               ID=$(echo "$RAW_INPUT" | grep -oE '/download[[:space:]]+([A-Za-z0-9_-]+)' | awk '{print $2}')
             fi
