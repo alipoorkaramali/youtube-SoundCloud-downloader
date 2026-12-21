@@ -329,7 +329,7 @@ jobs:
               --audio-quality 32K \
               --postprocessor-args "ffmpeg:-ac 1 -ar 22050" \
               "${URL}" \
-              -o "%(title)s.%(ext)s"
+              -o "%(title)s [%(id)s].%(ext)s"
 
 
           # ========================================================
@@ -357,7 +357,7 @@ jobs:
               --audio-quality 32K \
               --postprocessor-args "ffmpeg:-ac 1 -ar 22050" \
               "${URL}" \
-              -o "%(title)s.%(ext)s"
+              -o "%(title)s [%(id)s].%(ext)s"
 
 
           else
